@@ -1,0 +1,130 @@
+name: UI port
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  port:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # full history: the app's "What's new" page is generated from every commit of version.json
+          fetch-depth: 0
+
+      # The Gradle wrappers build am.apk and the 16 KB-aligned terminal JNI library from these pinned sources.
+      - name: Fetch Termux build submodules
+        run: git submodule update --init --depth 1 termux-am termux-terminal-emulator
+
+      - name: Set up Java 21
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: 'agy_ide_bridge/go.mod'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
+      - name: Switch to the port branch
+        run: git fetch origin feat/opencode-mobile-next-ui-port && git checkout feat/opencode-mobile-next-ui-port || git checkout -b feat/opencode-mobile-next-ui-port
+      - name: Copy the OpenCode UI
+        run: |
+          cat > /tmp/port.py <<'PY'
+          #!/usr/bin/env python3
+          # Run once from the AntiGem root: copies the opencode-mobile-next UI (MIT) and registers it in Gradle.
+          import pathlib, shutil, subprocess, sys, tempfile
+          if pathlib.Path('opencode-ui').exists(): sys.exit('opencode-ui already present, nothing to do')
+          TMP = pathlib.Path(tempfile.mkdtemp())
+          def run(*a): subprocess.run(a, check=True)
+          run('git', 'init', '-q', str(TMP))
+          run('git', '-C', str(TMP), 'fetch', '-q', '--depth', '1', 'https://github.com/Eslamasabry/opencode-mobile-next.git', 'c9ef9ec15ebe5d4c4f1e3cdf6c82680f388adeb4')
+          run('git', '-C', str(TMP), 'checkout', '-q', 'FETCH_HEAD')
+          SRC = TMP / 'native'
+          D = pathlib.Path('opencode-ui')
+          skip = lambda d, names: [n for n in names if n.endswith('Test') or n in ('screenshots', 'build')]
+          for m in 'ui/design ui/kit ui/kit-content ui/kit-chat ui/words ui/routes ui/shell core/common core/model core/security core/markdown'.split():
+              shutil.copytree(SRC / m, D / m, ignore=skip)
+          shutil.copytree(SRC / 'third_party/backdrop', D / 'third_party/backdrop')
+          for f in ('LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md'): shutil.copy(TMP / f, D / f)
+          shutil.copytree(TMP / 'LICENSES', D / 'LICENSES')
+          shutil.copy(SRC / 'config/compose-stability.conf', D / 'compose-stability.conf')
+          (D / 'README.md').write_text('UI sources from Eslamasabry/opencode-mobile-next@c9ef9ec (MIT). Tests omitted. Build scripts are new.\n')
+          import re, glob
+          C='org.jetbrains.compose'; V='1.13.0-beta01'
+          base=['org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0','org.jetbrains.kotlinx:kotlinx-collections-immutable:0.5.2','org.jetbrains.kotlinx:kotlinx-serialization-json:1.12.0','dev.zacsweers.metro:runtime:1.5.1']
+          comp=[f'{C}.{a}:{b}:{V}' for a,b in [('runtime','runtime'),('foundation','foundation'),('ui','ui'),('animation','animation')]]+[f'{C}.components:components-resources:{V}',f'{C}.ui:ui-tooling-preview:{V}']
+          m3=f'{C}.material3:material3:{V}'; coil=['io.coil-kt.coil3:coil-compose:3.6.3','io.coil-kt.coil3:coil-svg:3.6.3']
+          nev='org.jetbrains.androidx.navigationevent:navigationevent-compose:1.1.0'
+          L='org.jetbrains.androidx.lifecycle:'
+          P=lambda *a:[':'+x for x in a]
+          mods={ # path: (compose, projects, common deps, android deps)
+           'core:common':(0,[],[],['org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0']),
+           'core:model':(0,P('core:common'),[],[]),
+           'core:security':(0,P('core:common','core:model'),[],[]),
+           'core:markdown':(0,[],[],[]),
+           'ui:design':(0,P('core:common'),[],[]),
+           'ui:routes':(0,P('core:common'),['androidx.navigation3:navigation3-runtime:1.2.0','org.jetbrains.androidx.savedstate:savedstate:1.4.0'],[]),
+           'ui:words':(1,P('core:common'),[],[]),
+           'ui:kit':(1,P('core:common','ui:words','ui:design'),coil+[m3,nev],['com.caverock:androidsvg-aar:1.4','io.github.kyant0:backdrop:2.0.1']),
+           'ui:kit-content':(1,P('core:common','ui:design','ui:kit','ui:words'),coil+[m3],['com.github.termux.termux-app:terminal-emulator:v0.118.3','com.github.termux.termux-app:terminal-view:v0.118.3']),
+           'ui:kit-chat':(1,P('core:common','core:model','core:security','core:markdown','ui:design','ui:kit','ui:words'),[m3,'com.gallatinapps.syntaxmp:syntaxmp-tokenizer:0.3.0'],[]),
+           'ui:shell':(1,P('core:common','ui:kit','ui:words','ui:routes'),['org.jetbrains.androidx.navigation3:navigation3-ui:1.2.0',L+'lifecycle-viewmodel-navigation3:2.11.0',L+'lifecycle-viewmodel-compose:2.11.0','dev.zacsweers.metro:metrox-viewmodel-compose:1.5.1','org.jetbrains.androidx.savedstate:savedstate:1.4.0',nev],[]),
+          }
+          inc=[]
+          for path,(c,proj,deps,adeps) in mods.items():
+              d=pathlib.Path('opencode-ui')/path.replace(':','/')
+              ns='io.github.eslamasabry.oc.'+path.replace(':','.').replace('-','')
+              res=c and path!='ui:shell'
+              ids=['org.jetbrains.kotlin.multiplatform','com.android.kotlin.multiplatform.library','org.jetbrains.kotlin.plugin.serialization','dev.zacsweers.metro']+(['org.jetbrains.kotlin.plugin.compose','org.jetbrains.compose'] if c else [])
+              s='plugins {\n'+''.join(f'    id("{i}")\n' for i in ids)+'}\n\nkotlin {\n    jvmToolchain(21)\n'
+              if path.split(':')[0]!='x':
+                  orig=(SRC/path.replace(':','/')/'build.gradle.kts')
+              s+='    android {\n        namespace = "%s"\n        compileSdk { version = release(37) { minorApiLevel = 2 } }\n        minSdk = 26\n%s    }\n'%(ns,'        androidResources { enable = true }\n' if res else '')
+              s+='    compilerOptions {\n        optIn.addAll("kotlin.time.ExperimentalTime", "kotlin.concurrent.atomics.ExperimentalAtomicApi")\n        freeCompilerArgs.add("-Xexpect-actual-classes")\n    }\n'
+              s+='    sourceSets.commonMain.dependencies {\n'+''.join(f'        api(project("{p}"))\n' for p in proj)+''.join(f'        implementation("{x}")\n' for x in base+(comp if c else [])+deps)+'    }\n'
+              if adeps: s+='    sourceSets.androidMain.dependencies {\n'+''.join(f'        implementation("{x}")\n' for x in adeps)+'    }\n'
+              s+='}\n'
+              if res: s+=f'\ncompose.resources {{\n    publicResClass = true\n    packageOfResClass = "{ns}.res"\n    generateResClass = always\n}}\n'
+              if path=='ui:words':
+                  o=orig.read_text(); s+='\n'+o[o.index('val coverageDirectory'):]
+              (d/'build.gradle.kts').write_text(s); inc.append(':'+path)
+          # backdrop fork
+          b=pathlib.Path('opencode-ui/third_party/backdrop/build.gradle.kts'); t=b.read_text()
+          t=t.replace('val cmp = libs.versions.cmp.asProvider().get()',f'val cmp = "{V}"').replace('minorApiLevel = 1','minorApiLevel = 2').replace('jvmToolchain(17)','jvmToolchain(21)'); b.write_text(t)
+          with open('settings.gradle.kts','a') as f:
+              f.write('\n// UI ported from opencode-mobile-next (see opencode-ui/README.md). Android targets only.\n')
+              for p in inc+[':third_party:backdrop']:
+                  f.write(f'include("{p}")\nproject("{p}").projectDir = file("opencode-ui/{p[1:].replace(":","/")}")\n')
+              for p in [':core',':ui',':third_party']:
+                  f.write(f'project("{p}").projectDir = file("opencode-ui/{p[1:]}")\n')
+              f.write('gradle.beforeProject {\n    configurations.configureEach {\n        resolutionStrategy.dependencySubstitution {\n            substitute(module("io.github.kyant0:backdrop")).using(project(":third_party:backdrop"))\n        }\n    }\n}\n')
+          p=pathlib.Path('build.gradle.kts'); t=p.read_text().replace('plugins {\n','plugins {\n'+''.join(f'  id("{i}") version "{v}" apply false\n' for i,v in [('org.jetbrains.compose',V),('dev.zacsweers.metro','1.5.1')])+'  id("org.jetbrains.kotlin.multiplatform") version libs.versions.kotlin.get() apply false\n  id("com.android.kotlin.multiplatform.library") version libs.versions.androidGradlePlugin.get() apply false\n',1); p.write_text(t)
+          a=pathlib.Path('app/build.gradle.kts'); t=a.read_text(); assert 'minSdk = 24' in t; a.write_text(t.replace('minSdk = 24','minSdk = 26'))
+          PY
+          [ -d opencode-ui ] || python3 /tmp/port.py
+          git add opencode-ui settings.gradle.kts build.gradle.kts app/build.gradle.kts
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
+          git diff --cached --quiet || git commit -qm "feat(ui-port): add OpenCode Mobile Next UI, minSdk 26"
+          git push origin HEAD:feat/opencode-mobile-next-ui-port
+      - name: Build
+        run: |
+          set -o pipefail
+          ./gradlew :ui:shell:assemble :ui:kit-chat:assemble :ui:kit-content:assemble :app:assembleDebug --stacktrace 2>&1 | tee /tmp/build.log
+      - name: Save the build log to the branch
+        if: always()
+        run: |
+          [ -f /tmp/build.log ] || exit 0
+          mkdir -p ci && grep -E -A3 '^e:|FAILURE|What went wrong|BUILD ' /tmp/build.log | head -400 > ci/ui-port-build.log
+          git add -f ci/ui-port-build.log
+          git diff --cached --quiet || git commit -qm "ci(ui-port): build log"
+          git push origin HEAD:feat/opencode-mobile-next-ui-port
+      - uses: actions/upload-artifact@v4
+        with:
+          name: antigem-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
