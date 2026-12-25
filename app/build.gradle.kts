@@ -83,7 +83,7 @@ android {
     defaultConfig {
         applicationId = releaseConfig.appId("release")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        minSdk = 24
+        minSdk = 26
         targetSdk = 28
         versionCode = releaseConfig.versionCode
         versionName = releaseConfig.versionName
